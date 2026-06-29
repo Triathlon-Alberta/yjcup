@@ -395,8 +395,8 @@ textarea { resize: vertical; font-family: 'Menlo','Consolas',monospace; font-siz
       <div class="card">
         <div class="card-title">Race &amp; category</div>
         <div class="form-row" style="margin-bottom:0;">
-          <div class="form-field"><label>Age group</label><select id="imp-catSelect" onchange="renderPreviewForImport()"></select></div>
-          <div class="form-field"><label>Race / event</label><select id="imp-raceSelect"></select></div>
+          <div class="form-field"><label>Age group</label><select id="imp-catSelect" onchange="renderPreviewForImport();updateReimportCount();"></select></div>
+          <div class="form-field"><label>Race / event</label><select id="imp-raceSelect" onchange="updateReimportCount()"></select></div>
         </div>
       </div>
 
@@ -406,6 +406,10 @@ textarea { resize: vertical; font-family: 'Menlo','Consolas',monospace; font-siz
           <label>Paste athlete names, one per line, in finishing order (1st place at the top). Points are assigned automatically: 1st = 100, 2nd = 95, etc.</label>
           <textarea id="imp-paste" rows="10" placeholder="John Smith&#10;Jane Doe&#10;Alex Johnson&#10;Sam Williams&#10;..."></textarea>
         </div>
+        <label style="display:flex;align-items:flex-start;gap:8px;font-size:12px;color:var(--muted);margin-bottom:12px;cursor:pointer;">
+          <input type="checkbox" id="imp-reimport" style="margin-top:2px;">
+          <span><strong style="color:var(--warn);">Re-import this race</strong> — clear all existing results for <span id="reimportRaceLabel">this race</span> in <span id="reimportCatLabel">this category</span> first (<span id="reimportCount">0</span> athlete(s) currently have a score), then import the pasted list fresh. Use this when an entire race needs to be redone, e.g. after removing out-of-province athletes shifted the ranks.</span>
+        </label>
         <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center;">
           <button class="btn btn-primary" onclick="doImport()">Import results</button>
           <button class="btn btn-outline btn-sm" onclick="document.getElementById('imp-paste').value=''">Clear</button>
@@ -415,10 +419,10 @@ textarea { resize: vertical; font-family: 'Menlo','Consolas',monospace; font-siz
 
       <!-- TIE OVERRIDE -->
       <div class="card" id="tieCard" style="display:none;">
-        <div class="card-title">⚖ Tie override</div>
-        <p style="font-size:13px;color:var(--muted);margin-bottom:12px;">If two athletes tied for a place, adjust their points below before confirming the import. Tied athletes share the same points value (e.g. both get 95 for 2nd, then next athlete gets 85 for 4th).</p>
+        <div class="card-title">⚖ Confirm results</div>
+        <p style="font-size:13px;color:var(--muted);margin-bottom:12px;" id="tieCardDesc">Review before confirming. Adjust points for any ties. Check "Out of province" for any athlete who should be excluded from points — their place's points value will be skipped entirely (not given to anyone else).</p>
         <table class="tie-table">
-          <thead><tr><th>Place</th><th>Athlete</th><th>Assigned pts</th><th>Override pts</th></tr></thead>
+          <thead><tr><th>Place</th><th>Athlete</th><th>Assigned pts</th><th>Override pts</th><th style="text-align:center;">Out of province</th></tr></thead>
           <tbody id="tieTableBody"></tbody>
         </table>
         <div style="margin-top:14px;display:flex;gap:10px;">
@@ -545,8 +549,8 @@ textarea { resize: vertical; font-family: 'Menlo','Consolas',monospace; font-siz
         <div class="instr-step">
           <div class="instr-num">4</div>
           <div class="instr-body">
-            <strong>Handle any ties (if needed)</strong>
-            <p>If there was a tie, click "Show tie override" after pasting. You can manually adjust the points for any athlete before confirming the import.</p>
+            <strong>Review, handle ties, and mark out-of-province athletes</strong>
+            <p>A confirm screen appears showing each athlete's assigned points. Adjust points manually if there was a tie. Check "Out of province" for any athlete who should not receive points — they will be excluded from the standings entirely, and their place's points value is skipped (not given to the next finisher).</p>
           </div>
         </div>
         <div class="instr-step">
@@ -655,6 +659,7 @@ let activePreviewCat = null;
 let currentFileName = null;
 let unsaved = false;
 let pendingImport = null; // holds parsed names+pts before tie confirmation
+let pendingIsReimport = false; // whether the pending import should wipe existing race results first
 
 // ═══════════════════════════════════════════════════════
 //  WELCOME SCREEN
@@ -850,6 +855,26 @@ function buildImportSelects() {
   raceSel.innerHTML = EVENTS.map(e=>`<option value="${e.id}">${e.name} (${e.date})</option>`).join('');
   const ag = AGE_GROUPS.find(a=>a.id===catSel.value);
   if (ag) document.getElementById('imp-preview-catname').textContent = ag.label + ' (' + ag.gender + ')';
+  updateReimportCount();
+}
+
+function updateReimportCount() {
+  const catSel = document.getElementById('imp-catSelect');
+  const raceSel = document.getElementById('imp-raceSelect');
+  const countEl = document.getElementById('reimportCount');
+  const raceLabelEl = document.getElementById('reimportRaceLabel');
+  const catLabelEl = document.getElementById('reimportCatLabel');
+  if (!catSel || !raceSel || !countEl) return;
+
+  const catId = catSel.value;
+  const raceId = raceSel.value;
+  const ag = AGE_GROUPS.find(a=>a.id===catId);
+  const evt = EVENTS.find(e=>e.id===raceId);
+
+  const count = (RESULTS[catId]||[]).filter(a => a[raceId] != null).length;
+  countEl.textContent = count;
+  if (raceLabelEl) raceLabelEl.textContent = evt ? evt.name : 'this race';
+  if (catLabelEl) catLabelEl.textContent = ag ? `${ag.label} (${ag.gender})` : 'this category';
 }
 
 function doImport() {
@@ -859,37 +884,67 @@ function doImport() {
 
   const names = raw.split('\n').map(l=>l.trim()).filter(Boolean);
   const pts = CFG.pointsTable;
+  const isReimport = document.getElementById('imp-reimport').checked;
 
-  // Build list with auto-assigned points
+  // Build list with auto-assigned points (place is fixed by finishing order and never shifts)
   const parsed = names.map((name, i) => ({
     name,
     assignedPts: i < pts.length ? pts[i] : 0,
-    place: i + 1
+    place: i + 1,
+    outOfProvince: false
   }));
 
   if (parsed.some(p => p.assignedPts === 0)) {
     showStatus(statusEl, 'info', `Note: ${parsed.filter(p=>p.assignedPts===0).length} athlete(s) beyond the points threshold will receive 0 points.`);
   }
 
-  // Store for potential tie override
+  // Store for potential tie override / out-of-province marking
   pendingImport = parsed;
+  pendingIsReimport = isReimport;
 
   // Show tie override table
-  showTieOverride(parsed);
+  showTieOverride(parsed, isReimport);
 }
 
-function showTieOverride(parsed) {
+function showTieOverride(parsed, isReimport) {
   const tbody = document.getElementById('tieTableBody');
   tbody.innerHTML = parsed.map((p, i) => `
-    <tr>
+    <tr id="tie-row-${i}">
       <td><span class="place-badge">${p.place}</span></td>
       <td style="text-align:left;font-weight:500;">${p.name}</td>
       <td style="color:var(--muted);">${p.assignedPts}</td>
-      <td><input type="number" id="tie-pts-${i}" value="${p.assignedPts}" min="0" max="100"></td>
+      <td><input type="number" id="tie-pts-${i}" value="${p.assignedPts}" min="0" max="100" onchange="markUnsaved()"></td>
+      <td style="text-align:center;">
+        <label style="display:inline-flex;align-items:center;gap:5px;cursor:pointer;font-size:11px;color:var(--muted);white-space:nowrap;">
+          <input type="checkbox" id="tie-oop-${i}" onchange="toggleOopRow(${i})">
+          Out of province
+        </label>
+      </td>
     </tr>`).join('');
+
+  const descEl = document.getElementById('tieCardDesc');
+  if (isReimport) {
+    const catId = document.getElementById('imp-catSelect').value;
+    const raceId = document.getElementById('imp-raceSelect').value;
+    const ag = AGE_GROUPS.find(a=>a.id===catId);
+    const evt = EVENTS.find(e=>e.id===raceId);
+    const count = (RESULTS[catId]||[]).filter(a => a[raceId] != null).length;
+    descEl.innerHTML = `<strong style="color:var(--err);">⚠ Re-import mode:</strong> confirming will first clear all ${count} existing result(s) for <strong>${evt?.name||'this race'}</strong> in <strong>${ag?.label} (${ag?.gender})</strong>, then apply the list below. This cannot be undone except by reloading your saved config file.`;
+    descEl.style.color = 'var(--err)';
+  } else {
+    descEl.innerHTML = `Review before confirming. Adjust points for any ties. Check "Out of province" for any athlete who should be excluded from points — their place's points value will be skipped entirely (not given to anyone else).`;
+    descEl.style.color = 'var(--muted)';
+  }
 
   document.getElementById('tieCard').style.display = 'block';
   document.getElementById('tieCard').scrollIntoView({behavior:'smooth', block:'nearest'});
+}
+
+function toggleOopRow(i) {
+  const checked = document.getElementById(`tie-oop-${i}`).checked;
+  const ptsInput = document.getElementById(`tie-pts-${i}`);
+  ptsInput.disabled = checked;
+  document.getElementById(`tie-row-${i}`).style.opacity = checked ? '0.45' : '1';
 }
 
 function confirmImportWithOverrides() {
@@ -899,9 +954,25 @@ function confirmImportWithOverrides() {
   const statusEl = document.getElementById('imp-status');
 
   if (!RESULTS[catId]) RESULTS[catId] = [];
-  let updated = 0, added = 0;
+
+  let cleared = 0;
+  if (pendingIsReimport) {
+    if (!confirm('This will permanently clear existing results for this race in this category before importing the new list. Continue?')) {
+      return;
+    }
+    RESULTS[catId].forEach(a => {
+      if (a[raceId] != null) { a[raceId] = null; cleared++; }
+    });
+  }
+
+  let updated = 0, added = 0, oop = 0;
 
   pendingImport.forEach((p, i) => {
+    const isOop = document.getElementById(`tie-oop-${i}`).checked;
+    // Out-of-province athletes are excluded from standings entirely for this race,
+    // and their place's points value is skipped (not reassigned to anyone else).
+    if (isOop) { oop++; return; }
+
     const overridePts = parseInt(document.getElementById(`tie-pts-${i}`).value, 10);
     const finalPts = isNaN(overridePts) ? p.assignedPts : overridePts;
     const norm = p.name.toLowerCase().replace(/\s+/g,' ');
@@ -917,19 +988,25 @@ function confirmImportWithOverrides() {
   });
 
   document.getElementById('imp-paste').value = '';
+  document.getElementById('imp-reimport').checked = false;
   document.getElementById('tieCard').style.display = 'none';
   pendingImport = null;
+  pendingIsReimport = false;
   markUnsaved();
   updateSidebarCount();
   renderPreviewForImport();
+  updateReimportCount();
 
   const evtName = EVENTS.find(e=>e.id===raceId)?.name || '';
   const ag = AGE_GROUPS.find(a=>a.id===catId);
-  showStatus(statusEl, 'success', `✓ ${updated + added} athletes imported for ${evtName} — ${ag?.label} (${ag?.gender}). ${updated} updated, ${added} new.`);
+  const oopNote = oop > 0 ? ` ${oop} marked out-of-province and excluded.` : '';
+  const clearedNote = cleared > 0 ? ` Cleared ${cleared} previous result(s) first.` : '';
+  showStatus(statusEl, 'success', `✓ ${updated + added} athletes imported for ${evtName} — ${ag?.label} (${ag?.gender}). ${updated} updated, ${added} new.${oopNote}${clearedNote}`);
 }
 
 function cancelTieOverride() {
   pendingImport = null;
+  pendingIsReimport = false;
   document.getElementById('tieCard').style.display = 'none';
 }
 
