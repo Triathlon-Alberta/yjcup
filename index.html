@@ -157,6 +157,23 @@ textarea { resize: vertical; font-family: 'Menlo','Consolas',monospace; font-siz
 .dropped { text-decoration: line-through; color: #b0bec5; font-size: 11px; }
 .best-w { background: rgba(0,169,157,0.08); color: #007A71; font-weight: 600; }
 .best-s { background: rgba(232,119,34,0.08); color: #C05A00; font-weight: 600; }
+.row-actions { display: flex; gap: 4px; justify-content: center; }
+.row-act-btn { background: none; border: none; cursor: pointer; padding: 4px 6px; border-radius: 5px; font-size: 13px; color: var(--muted); transition: all 0.12s; line-height: 1; }
+.row-act-btn:hover { background: var(--light); color: var(--navy); }
+.row-act-btn.del:hover { background: var(--err-bg); color: var(--err); }
+
+/* ── EDIT MODAL ── */
+#editModalOverlay { position: fixed; inset: 0; background: rgba(13,31,60,0.45); display: none; align-items: center; justify-content: center; z-index: 900; padding: 24px; }
+#editModalOverlay.open { display: flex; }
+.edit-modal { background: white; border-radius: 14px; padding: 28px 30px; max-width: 480px; width: 100%; box-shadow: 0 24px 60px rgba(0,0,0,0.25); max-height: 88vh; overflow-y: auto; }
+.edit-modal h3 { font-size: 16px; font-weight: 700; color: var(--navy); margin-bottom: 4px; }
+.edit-modal .em-sub { font-size: 12px; color: var(--muted); margin-bottom: 18px; }
+.edit-modal .form-field { margin-bottom: 12px; }
+.edit-modal-actions { display: flex; gap: 10px; margin-top: 20px; justify-content: flex-end; }
+.edit-event-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-bottom: 4px; }
+.edit-event-grid .form-field label { font-size: 11px; }
+.delete-confirm-box { background: var(--err-bg); border: 1px solid #f0bcbc; border-radius: 8px; padding: 14px 16px; margin-top: 4px; }
+.delete-confirm-box p { font-size: 13px; color: var(--err); line-height: 1.5; }
 
 /* ── PUBLISH ── */
 .publish-opt { display: flex; align-items: flex-start; gap: 14px; padding: 14px; border: 1px solid var(--border); border-radius: 8px; margin-bottom: 10px; cursor: pointer; transition: border 0.12s; background: white; }
@@ -220,6 +237,13 @@ textarea { resize: vertical; font-family: 'Menlo','Consolas',monospace; font-siz
       </div>
     </div>
     <p class="welcome-hint">💡 Save your config file to SharePoint after each session so anyone<br>on any computer can load the latest data next time.</p>
+  </div>
+</div>
+
+<!-- ══ EDIT ATHLETE MODAL ══ -->
+<div id="editModalOverlay">
+  <div class="edit-modal" id="editModalBox">
+    <!-- content injected by JS -->
   </div>
 </div>
 
@@ -914,6 +938,104 @@ function showStatus(el, type, msg) {
 }
 
 // ═══════════════════════════════════════════════════════
+//  EDIT / DELETE ATHLETE RESULTS
+// ═══════════════════════════════════════════════════════
+let editTarget = null; // {agId, originalName}
+
+function findAthlete(agId, name) {
+  return (RESULTS[agId] || []).find(a => a.name === name);
+}
+
+function refreshAllOpenTables() {
+  if (document.getElementById('panel-import').classList.contains('active')) {
+    renderPreviewForImport();
+  }
+  if (document.getElementById('panel-preview').classList.contains('active')) {
+    renderFullPreview();
+  }
+  updateSidebarCount();
+}
+
+function openEditAthlete(agId, name) {
+  const athlete = findAthlete(agId, name);
+  if (!athlete) return;
+  editTarget = { agId, originalName: name };
+
+  const eventFields = EVENTS.map(e => {
+    const val = athlete[e.id];
+    const seasonColor = e.season === 'winter' ? '#00635A' : '#9B4A00';
+    return `<div class="form-field">
+      <label style="color:${seasonColor};">${e.name}</label>
+      <input type="number" id="edit-evt-${e.id}" value="${val ?? ''}" min="0" max="100" placeholder="—">
+    </div>`;
+  }).join('');
+
+  document.getElementById('editModalBox').innerHTML = `
+    <h3>Edit athlete</h3>
+    <div class="em-sub">Update name or correct any event score. Leave a field blank to clear that result.</div>
+    <div class="form-field">
+      <label>Athlete name</label>
+      <input type="text" id="edit-name" value="${athlete.name}">
+    </div>
+    <div class="edit-event-grid">${eventFields}</div>
+    <div class="edit-modal-actions">
+      <button class="btn btn-outline btn-sm" onclick="closeEditModal()">Cancel</button>
+      <button class="btn btn-primary" onclick="saveAthleteEdit()">Save changes</button>
+    </div>
+  `;
+  document.getElementById('editModalOverlay').classList.add('open');
+}
+
+function saveAthleteEdit() {
+  if (!editTarget) return;
+  const { agId, originalName } = editTarget;
+  const athlete = findAthlete(agId, originalName);
+  if (!athlete) { closeEditModal(); return; }
+
+  const newName = document.getElementById('edit-name').value.trim();
+  if (!newName) { alert('Athlete name cannot be blank.'); return; }
+
+  const dup = (RESULTS[agId] || []).find(a => a !== athlete && a.name.toLowerCase().replace(/\s+/g,' ') === newName.toLowerCase().replace(/\s+/g,' '));
+  if (dup) {
+    if (!confirm(`Another athlete named "${dup.name}" already exists in this category. Renaming will create a duplicate entry. Continue anyway?`)) return;
+  }
+
+  athlete.name = newName;
+  EVENTS.forEach(e => {
+    const raw = document.getElementById(`edit-evt-${e.id}`).value;
+    athlete[e.id] = raw === '' ? null : parseInt(raw, 10);
+  });
+
+  closeEditModal();
+  markUnsaved();
+  refreshAllOpenTables();
+}
+
+function deleteAthlete(agId, name) {
+  const athlete = findAthlete(agId, name);
+  if (!athlete) return;
+  const ag = AGE_GROUPS.find(a=>a.id===agId);
+  if (!confirm(`Delete "${name}" from ${ag ? ag.label+' ('+ag.gender+')' : 'this category'}?\n\nThis removes all of their results and cannot be undone (unless you reload your saved config file).`)) return;
+  RESULTS[agId] = RESULTS[agId].filter(a => a.name !== name);
+  markUnsaved();
+  refreshAllOpenTables();
+}
+
+function closeEditModal() {
+  editTarget = null;
+  document.getElementById('editModalOverlay').classList.remove('open');
+}
+
+document.addEventListener('DOMContentLoaded', () => {
+  const overlay = document.getElementById('editModalOverlay');
+  if (overlay) {
+    overlay.addEventListener('click', (e) => {
+      if (e.target === overlay) closeEditModal();
+    });
+  }
+});
+
+// ═══════════════════════════════════════════════════════
 //  PREVIEW
 // ═══════════════════════════════════════════════════════
 function renderPreviewForImport() {
@@ -921,24 +1043,32 @@ function renderPreviewForImport() {
   if (!catId) return;
   const ag = AGE_GROUPS.find(a=>a.id===catId);
   if (ag) document.getElementById('imp-preview-catname').textContent = ag.label + ' (' + ag.gender + ')';
-  renderCategoryTable(catId, document.getElementById('imp-preview'));
+  renderCategoryTable(catId, document.getElementById('imp-preview'), true);
 }
 
-function renderCategoryTable(agId, container) {
+function renderCategoryTable(agId, container, editable) {
   const athletes = getRanked(agId);
-  if (!athletes.length) { container.innerHTML='<div style="color:var(--muted);font-size:13px;">No athletes yet.</div>'; return; }
   const wEvts = EVENTS.filter(e=>e.season==='winter');
   const sEvts = EVENTS.filter(e=>e.season==='summer');
   const wH = wEvts.map(e=>`<th style="color:#00635A;">${e.name.split(' ')[0]}</th>`).join('');
   const sH = sEvts.map(e=>`<th style="color:#9B4A00;">${e.name.split(' ')[0]}</th>`).join('');
+  const actionsHeader = editable ? '<th style="width:64px;">Edit</th>' : '';
+  if (!athletes.length) {
+    container.innerHTML='<div style="color:var(--muted);font-size:13px;">No athletes yet.</div>';
+    return;
+  }
   const rows = athletes.map(a => {
     const rank = athletes.filter(x=>x.total>a.total).length+1;
     let badge = rank===1?'<span class="rank-badge r1">1</span>':rank===2?'<span class="rank-badge r2">2</span>':rank===3?'<span class="rank-badge r3">3</span>':`<span class="r-plain">${rank}</span>`;
     const wC = wEvts.map(e=>{const v=a[e.id];const d=v!=null&&a.winterDropped&&a.winterDropped.includes(v);return v==null?'<td style="color:#ccc;">—</td>':`<td class="${d?'':'pts-scored'}"><span ${d?'class="dropped"':''}>${v}</span></td>`;}).join('');
     const sC = sEvts.map(e=>{const v=a[e.id];const d=v!=null&&a.summerDropped&&a.summerDropped.includes(v);return v==null?'<td style="color:#ccc;">—</td>':`<td class="${d?'':'pts-scored'}"><span ${d?'class="dropped"':''}>${v}</span></td>`;}).join('');
-    return `<tr><td style="padding-left:10px;">${badge}</td><td class="th-l" style="text-align:left;font-weight:500;padding-left:6px;">${a.name}</td>${wC}${sC}<td class="best-w">${a.bestWinter||'—'}</td><td class="best-s">${a.bestSummer||'—'}</td><td style="color:#9B7200;font-weight:600;">${a.bonus||'—'}</td><td class="pts-total">${a.total}</td></tr>`;
+    const actionsCell = editable ? `<td><div class="row-actions">
+        <button class="row-act-btn" title="Edit athlete" onclick="openEditAthlete('${agId}','${a.name.replace(/'/g,"\\'")}')">&#9998;</button>
+        <button class="row-act-btn del" title="Delete athlete" onclick="deleteAthlete('${agId}','${a.name.replace(/'/g,"\\'")}')">&#128465;</button>
+      </div></td>` : '';
+    return `<tr><td style="padding-left:10px;">${badge}</td><td class="th-l" style="text-align:left;font-weight:500;padding-left:6px;">${a.name}</td>${wC}${sC}<td class="best-w">${a.bestWinter||'—'}</td><td class="best-s">${a.bestSummer||'—'}</td><td style="color:#9B7200;font-weight:600;">${a.bonus||'—'}</td><td class="pts-total">${a.total}</td>${actionsCell}</tr>`;
   }).join('');
-  container.innerHTML=`<div class="preview-wrap"><table class="preview-tbl"><thead><tr><th style="width:32px;"></th><th class="th-l" style="min-width:160px;">Athlete</th>${wH}${sH}<th style="color:#00635A;">Best W</th><th style="color:#9B4A00;">Best S</th><th style="color:#9B7200;">Bonus</th><th>Total</th></tr></thead><tbody>${rows}</tbody></table></div>`;
+  container.innerHTML=`<div class="preview-wrap"><table class="preview-tbl"><thead><tr><th style="width:32px;"></th><th class="th-l" style="min-width:160px;">Athlete</th>${wH}${sH}<th style="color:#00635A;">Best W</th><th style="color:#9B4A00;">Best S</th><th style="color:#9B7200;">Bonus</th><th>Total</th>${actionsHeader}</tr></thead><tbody>${rows}</tbody></table></div>`;
 }
 
 function renderFullPreview() {
@@ -950,7 +1080,7 @@ function renderFullPreview() {
     <div class="stat-card"><div class="stat-label">Events with results</div><div class="stat-val">${EVENTS.filter(e=>Object.values(RESULTS).some(r=>r.some(a=>a[e.id]!=null))).length}</div></div>
     <div class="stat-card"><div class="stat-label">Events remaining</div><div class="stat-val">${EVENTS.filter(e=>e.status==='upcoming').length}</div></div>`;
   document.getElementById('previewTabs').innerHTML = AGE_GROUPS.map(ag=>`<button class="import-tab ${ag.id===activePreviewCat?'active':''}" onclick="activePreviewCat='${ag.id}';renderFullPreview();">${ag.label} (${ag.gender})</button>`).join('');
-  if (activePreviewCat) renderCategoryTable(activePreviewCat, document.getElementById('previewContent'));
+  if (activePreviewCat) renderCategoryTable(activePreviewCat, document.getElementById('previewContent'), true);
   updateSidebarCount();
 }
 
